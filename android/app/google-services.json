@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1057458990183",
+    "project_id": "nap-works",
+    "storage_bucket": "nap-works.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1057458990183:android:c6f979f51a69573fbdb8c2",
+        "android_client_info": {
+          "package_name": "com.gallery"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAxDHFl0xqsjOlJS3zvfo5IdmU-o6AGYp0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
