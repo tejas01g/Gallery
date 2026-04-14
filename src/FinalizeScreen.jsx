@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -10,27 +10,84 @@ import {
   Animated,
   Platform,
   Easing,
+  ActivityIndicator,
+  Alert,
 } from 'react-native';
 import storage from '@react-native-firebase/storage';
 import firestore from '@react-native-firebase/firestore';
 
-// ─── Circular Camera Viewfinder ───
-const CameraViewfinder = () => {
+// ─────────────────────────────────────────
+// Helpers
+// ─────────────────────────────────────────
+
+/**
+ * Normalise a local image URI so putFile() works on both platforms.
+ * Android : needs "file://" prefix
+ * iOS     : works with or without it, but be consistent
+ */
+const normaliseUri = (uri = '') => {
+  if (!uri) return uri;
+  if (Platform.OS === 'android') {
+    return uri.startsWith('file://') ? uri : `file://${uri}`;
+  }
+  // iOS – strip double prefix just in case
+  return uri.startsWith('file://') ? uri : `file://${uri}`;
+};
+
+/**
+ * Upload a local file URI to Firebase Storage and return the public download URL.
+ * @param {string} uri   - local file URI from camera / image picker
+ * @param {(pct: number) => void} onProgress  - called with 0‒100
+ */
+const uploadImageToStorage = async (uri, onProgress) => {
+  if (!uri) throw new Error('No image URI provided');
+
+  const cleanUri = normaliseUri(uri);
+  const ext = uri.split('.').pop()?.toLowerCase() || 'jpg';
+  const filename = `gallery/image_${Date.now()}.${ext}`;
+
+  console.log('[Upload] Starting →', filename);
+  console.log('[Upload] Clean URI →', cleanUri);
+
+  const reference = storage().ref(filename);
+  const task = reference.putFile(cleanUri);
+
+  // Track progress (does NOT conflict with await task)
+  task.on('state_changed', (snapshot) => {
+    const pct = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
+    console.log(`[Upload] Progress: ${pct.toFixed(1)}%`);
+    onProgress?.(Math.round(pct));
+  });
+
+  // Await completion — this is the single source of truth for errors
+  await task;
+
+  const downloadURL = await reference.getDownloadURL();
+  console.log('[Upload] ✅ Done →', downloadURL);
+  return downloadURL;
+};
+
+// ─────────────────────────────────────────
+// CameraViewfinder
+// ─────────────────────────────────────────
+
+const CameraViewfinder = ({ uploading, progress }) => {
   const rotateAnim = useRef(new Animated.Value(0)).current;
-  const scaleAnim = useRef(new Animated.Value(0.95)).current;
+  const scaleAnim = useRef(new Animated.Value(0.97)).current;
+  const glowAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    // Rotating arc animation
+    // Spinning arc
     Animated.loop(
       Animated.timing(rotateAnim, {
         toValue: 1,
-        duration: 3000,
+        duration: uploading ? 1200 : 3000,
         easing: Easing.linear,
         useNativeDriver: true,
       }),
     ).start();
 
-    // Subtle pulse
+    // Pulse
     Animated.loop(
       Animated.sequence([
         Animated.timing(scaleAnim, {
@@ -40,46 +97,83 @@ const CameraViewfinder = () => {
           useNativeDriver: true,
         }),
         Animated.timing(scaleAnim, {
-          toValue: 0.98,
+          toValue: 0.97,
           duration: 1500,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
         }),
       ]),
     ).start();
-  }, []);
+
+    // Glow when uploading
+    Animated.loop(
+      Animated.sequence([
+        Animated.timing(glowAnim, {
+          toValue: 1,
+          duration: 800,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(glowAnim, {
+          toValue: 0,
+          duration: 800,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ]),
+    ).start();
+  }, [uploading]);
 
   const rotation = rotateAnim.interpolate({
     inputRange: [0, 1],
     outputRange: ['0deg', '360deg'],
   });
 
+  const glowOpacity = glowAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.3, 0.9],
+  });
+
   return (
     <View style={styles.cameraBox}>
-      {/* Dark background */}
       <View style={styles.cameraInner}>
-        {/* Animated ring */}
+        {/* Outer animated arc */}
         <Animated.View
           style={[
             styles.ringOuter,
-            {
-              transform: [{ rotate: rotation }, { scale: scaleAnim }],
-            },
+            { transform: [{ rotate: rotation }, { scale: scaleAnim }] },
           ]}>
-          <View style={styles.ringArc} />
+          <View style={[styles.ringArc, uploading && styles.ringArcActive]} />
         </Animated.View>
 
-        {/* Static inner ring */}
+        {/* Static ring */}
         <View style={styles.ringStatic} />
 
-        {/* Center dot */}
-        <View style={styles.centerDot} />
+        {/* Center: spinner or dot */}
+        {uploading ? (
+          <View style={styles.centerUploading}>
+            <ActivityIndicator size="small" color="#3898A7" />
+            <Animated.Text style={[styles.progressText, { opacity: glowOpacity }]}>
+              {progress}%
+            </Animated.Text>
+          </View>
+        ) : (
+          <View style={styles.centerDot} />
+        )}
+
+        {/* Upload status label */}
+        {uploading && (
+          <Text style={styles.uploadingLabel}>Uploading to gallery…</Text>
+        )}
       </View>
     </View>
   );
 };
 
-// ─── Tab Item ───
+// ─────────────────────────────────────────
+// TabItem
+// ─────────────────────────────────────────
+
 const TabItem = ({ icon, label, active }) => (
   <TouchableOpacity style={styles.tabItem} activeOpacity={0.7}>
     <Text style={[styles.tabIcon, active && styles.tabIconActive]}>{icon}</Text>
@@ -87,95 +181,21 @@ const TabItem = ({ icon, label, active }) => (
   </TouchableOpacity>
 );
 
-// ─── Main Screen ───
+// ─────────────────────────────────────────
+// FinalizeScreen
+// ─────────────────────────────────────────
+
 const FinalizeScreen = ({ navigation, route }) => {
-  const { image } = route.params;
+  const { image } = route?.params ?? {};
+
   const [refName, setRefName] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState(0);
+
+  // Entrance animations
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(30)).current;
   const btnScale = useRef(new Animated.Value(1)).current;
-
-const uploadImage = async (uri) => {
-  if (!uri) throw new Error("No image URI provided");
-
-  try {
-    // Generate unique filename
-    const ext = uri.split('.').pop() || 'jpg';
-    const filename = `image_${Date.now()}.${ext}`;
-    
-    const reference = storage().ref(`gallery/${filename}`);
-
-    console.log("🔄 Starting upload →", filename, "URI:", uri);
-
-    const task = reference.putFile(uri);
-
-    // Listen to progress and errors (this is crucial!)
-    task.on('state_changed', 
-      (snapshot) => {
-        const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
-        console.log(`Upload progress: ${progress.toFixed(1)}%`);
-        // TODO: Later you can update a state like setProgress(progress)
-      },
-      (error) => {
-        console.error("🚨 Upload Task Error:", error.code, error.message);
-        throw error;
-      },
-      () => {
-        console.log("✅ Upload completed successfully");
-      }
-    );
-
-    // Wait for the task to finish
-    await task;
-
-    const downloadURL = await reference.getDownloadURL();
-    console.log("✅ Download URL:", downloadURL);
-
-    return downloadURL;
-
-  } catch (error) {
-    console.error("❌ Upload failed:", error.code || error.message, error);
-    throw error;
-  }
-};
-
-const handleSubmit = async () => {
-  if (!image?.uri) {
-    console.log("No image found");
-    alert("No image to upload");
-    return;
-  }
-
-  if (!refName.trim()) {
-    alert("Please enter a reference name");
-    return;
-  }
-
-  try {
-    // Optional: disable button or show loading state here
-    // setUploading(true);
-
-    const imageUrl = await uploadImage(image.uri);
-
-    await firestore().collection('gallery').add({
-      name: refName.trim(),
-      image: imageUrl,
-      createdAt: firestore.FieldValue.serverTimestamp(), // better than new Date()
-    });
-
-    console.log("✅ Saved to Firestore successfully");
-    alert("Image uploaded and saved successfully!");
-
-    navigation.goBack();
-
-  } catch (error) {
-    console.error("Submit Error:", error.code || error.message);
-    alert(`Upload failed: ${error.message || 'Unknown error'}`);
-  } 
-  // finally {
-  //   setUploading(false);
-  // }
-};
 
   useEffect(() => {
     Animated.parallel([
@@ -193,21 +213,76 @@ const handleSubmit = async () => {
     ]).start();
   }, []);
 
+  // ── Button press feedback ──
   const handlePressIn = () => {
-    Animated.spring(btnScale, {
-      toValue: 0.97,
-      useNativeDriver: true,
-      speed: 40,
-    }).start();
+    Animated.spring(btnScale, { toValue: 0.97, speed: 40, useNativeDriver: true }).start();
+  };
+  const handlePressOut = () => {
+    Animated.spring(btnScale, { toValue: 1, speed: 20, useNativeDriver: true }).start();
   };
 
-  const handlePressOut = () => {
-    Animated.spring(btnScale, {
-      toValue: 1,
-      useNativeDriver: true,
-      speed: 20,
-    }).start();
-  };
+  // ── Submit ──
+  const handleSubmit = useCallback(async () => {
+    // Validation
+    if (!image?.uri) {
+      Alert.alert('No Image', 'Please go back and capture or select an image.');
+      return;
+    }
+    if (!refName.trim()) {
+      Alert.alert('Missing Name', 'Please enter a reference name before submitting.');
+      return;
+    }
+
+    setUploading(true);
+    setProgress(0);
+
+    try {
+      // 1. Upload image → get public URL
+      const imageUrl = await uploadImageToStorage(image.uri, (pct) => {
+        setProgress(pct);
+      });
+
+      // 2. Save metadata to Firestore
+      await firestore().collection('gallery').add({
+        name: refName.trim(),
+        image: imageUrl,
+        createdAt: firestore.FieldValue.serverTimestamp(),
+      });
+
+      console.log('[Submit] ✅ Saved to Firestore');
+
+      Alert.alert(
+        'Success 🎉',
+        'Your image has been saved to the gallery.',
+        [{ text: 'Great!', onPress: () => navigation?.goBack() }],
+      );
+    } catch (error) {
+      console.error('[Submit] ❌ Error:', error?.code ?? error?.message ?? error);
+
+      // Friendly messages per error code
+      let message = 'Something went wrong. Please try again.';
+      if (error?.code === 'storage/unauthorized') {
+        message = 'Upload permission denied. Check your Firebase Storage rules.';
+      } else if (error?.code === 'storage/canceled') {
+        message = 'Upload was cancelled.';
+      } else if (error?.code === 'storage/unknown') {
+        message = 'Unknown storage error. Check your internet connection.';
+      } else if (error?.message) {
+        message = error.message;
+      }
+
+      Alert.alert('Upload Failed', message);
+    } finally {
+      setUploading(false);
+      setProgress(0);
+    }
+  }, [image, refName, navigation]);
+
+  // ── Discard ──
+  const handleDiscard = useCallback(() => {
+    if (uploading) return; // prevent accidental back during upload
+    navigation?.goBack();
+  }, [uploading, navigation]);
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -231,7 +306,7 @@ const handleSubmit = async () => {
           { opacity: fadeAnim, transform: [{ translateY: slideAnim }] },
         ]}>
 
-        {/* Hero Text */}
+        {/* Hero */}
         <View style={styles.heroSection}>
           <Text style={styles.heroHeading}>Finalize Capture</Text>
           <Text style={styles.heroSubtext}>
@@ -239,20 +314,21 @@ const handleSubmit = async () => {
           </Text>
         </View>
 
-        {/* Camera Viewfinder */}
-        <CameraViewfinder />
+        {/* Viewfinder */}
+        <CameraViewfinder uploading={uploading} progress={progress} />
 
-        {/* Reference Name Input */}
+        {/* Reference Name */}
         <View style={styles.inputSection}>
           <Text style={styles.inputLabel}>REFERENCE NAME</Text>
           <TextInput
-            style={styles.textInput}
+            style={[styles.textInput, uploading && styles.textInputDisabled]}
             placeholder="e.g. Blue Macaw Discovery"
             placeholderTextColor="#B0B8C4"
             value={refName}
             onChangeText={setRefName}
             autoCapitalize="words"
             returnKeyType="done"
+            editable={!uploading}
           />
         </View>
 
@@ -261,19 +337,41 @@ const handleSubmit = async () => {
           activeOpacity={1}
           onPressIn={handlePressIn}
           onPressOut={handlePressOut}
-         onPress={handleSubmit}>
-          <Animated.View style={[styles.submitBtn, { transform: [{ scale: btnScale }] }]}>
-            <Text style={styles.submitBtnText}>Submit to Gallery →</Text>
+          onPress={handleSubmit}
+          disabled={uploading}>
+          <Animated.View
+            style={[
+              styles.submitBtn,
+              uploading && styles.submitBtnDisabled,
+              { transform: [{ scale: btnScale }] },
+            ]}>
+            {uploading ? (
+              <View style={styles.submitBtnInner}>
+                <ActivityIndicator size="small" color="#fff" style={{ marginRight: 10 }} />
+                <Text style={styles.submitBtnText}>Uploading {progress}%…</Text>
+              </View>
+            ) : (
+              <Text style={styles.submitBtnText}>Submit to Gallery →</Text>
+            )}
           </Animated.View>
         </TouchableOpacity>
 
+        {/* Progress bar */}
+        {uploading && (
+          <View style={styles.progressBarBg}>
+            <Animated.View style={[styles.progressBarFill, { width: `${progress}%` }]} />
+          </View>
+        )}
+
         {/* Discard */}
-        <TouchableOpacity
-          style={styles.discardBtn}
-          activeOpacity={0.6}
-          onPress={() => navigation?.goBack()}>
-          <Text style={styles.discardText}>Discard and retake</Text>
-        </TouchableOpacity>
+        {!uploading && (
+          <TouchableOpacity
+            style={styles.discardBtn}
+            activeOpacity={0.6}
+            onPress={handleDiscard}>
+            <Text style={styles.discardText}>Discard and retake</Text>
+          </TouchableOpacity>
+        )}
       </Animated.View>
 
       {/* ── Bottom Tab Bar ── */}
@@ -285,7 +383,10 @@ const handleSubmit = async () => {
   );
 };
 
-// ─── Styles ───
+// ─────────────────────────────────────────
+// Styles
+// ─────────────────────────────────────────
+
 const styles = StyleSheet.create({
   safe: {
     flex: 1,
@@ -300,9 +401,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 14,
   },
-  menuBtn: {
-    padding: 4,
-  },
+  menuBtn: { padding: 4 },
   menuLine: {
     width: 20,
     height: 2,
@@ -324,9 +423,7 @@ const styles = StyleSheet.create({
   },
 
   // Hero
-  heroSection: {
-    marginBottom: 24,
-  },
+  heroSection: { marginBottom: 24 },
   heroHeading: {
     fontSize: 32,
     fontWeight: '800',
@@ -340,7 +437,7 @@ const styles = StyleSheet.create({
     lineHeight: 22,
   },
 
-  // Camera Box
+  // Camera Viewfinder
   cameraBox: {
     width: '100%',
     height: 200,
@@ -376,6 +473,11 @@ const styles = StyleSheet.create({
     borderTopColor: '#3898A7',
     borderRightColor: 'rgba(56,152,167,0.3)',
   },
+  ringArcActive: {
+    borderTopColor: '#56D0E3',
+    borderRightColor: 'rgba(86,208,227,0.4)',
+    borderBottomColor: 'rgba(86,208,227,0.1)',
+  },
   ringStatic: {
     width: 100,
     height: 100,
@@ -391,11 +493,27 @@ const styles = StyleSheet.create({
     backgroundColor: '#3898A7',
     opacity: 0.8,
   },
+  centerUploading: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  progressText: {
+    color: '#3898A7',
+    fontSize: 12,
+    fontWeight: '700',
+    marginTop: 4,
+  },
+  uploadingLabel: {
+    position: 'absolute',
+    bottom: 18,
+    color: 'rgba(255,255,255,0.4)',
+    fontSize: 11,
+    fontWeight: '500',
+    letterSpacing: 0.5,
+  },
 
   // Input
-  inputSection: {
-    marginBottom: 20,
-  },
+  inputSection: { marginBottom: 20 },
   inputLabel: {
     fontSize: 11,
     fontWeight: '700',
@@ -418,6 +536,9 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
     elevation: 1,
   },
+  textInputDisabled: {
+    opacity: 0.5,
+  },
 
   // Submit Button
   submitBtn: {
@@ -425,18 +546,41 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     paddingVertical: 16,
     alignItems: 'center',
-    marginBottom: 16,
+    marginBottom: 12,
     shadowColor: '#2C7A88',
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.35,
     shadowRadius: 12,
     elevation: 6,
   },
+  submitBtnDisabled: {
+    backgroundColor: '#3898A7',
+    shadowOpacity: 0.15,
+    elevation: 2,
+  },
+  submitBtnInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
   submitBtnText: {
     color: '#FFFFFF',
     fontSize: 16,
     fontWeight: '700',
     letterSpacing: 0.3,
+  },
+
+  // Progress Bar
+  progressBarBg: {
+    height: 4,
+    backgroundColor: '#E5E7EB',
+    borderRadius: 2,
+    overflow: 'hidden',
+    marginBottom: 16,
+  },
+  progressBarFill: {
+    height: '100%',
+    backgroundColor: '#3898A7',
+    borderRadius: 2,
   },
 
   // Discard
@@ -468,9 +612,7 @@ const styles = StyleSheet.create({
     fontSize: 20,
     color: '#C4C9D4',
   },
-  tabIconActive: {
-    color: '#3898A7',
-  },
+  tabIconActive: { color: '#3898A7' },
   tabLabel: {
     fontSize: 11,
     color: '#C4C9D4',
