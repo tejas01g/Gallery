@@ -1,4 +1,3 @@
-// ─── DropImage.jsx ───
 import React, { useState, useRef } from 'react';
 import {
   View,
@@ -120,7 +119,8 @@ const DropImage = ({ navigation }) => {
   };
 
   // ── Handle image picker result ──
-  const handleImageSelected = (response) => {
+  // ── Handle image picker result ──
+  const handleImageSelected = (response, sourceType) => {
     if (response.didCancel) return;
     if (response.errorCode) {
       const msgs = {
@@ -132,24 +132,30 @@ const DropImage = ({ navigation }) => {
       return;
     }
     const asset = response.assets?.[0];
-    if (asset) showPreview(asset);
+    if (asset) {
+      // ✅ Add source type to the asset object
+      asset.sourceType = sourceType; // 'camera' or 'gallery'
+      showPreview(asset);
+    }
   };
 
   // ── Open Gallery ──
-  const openGallery = async () => {
-    const ok = await requestStoragePermission();
-    if (!ok) { Alert.alert('Permission Denied', 'Storage permission is required.'); return; }
-    launchImageLibrary(GALLERY_OPTIONS, handleImageSelected);
-  };
+// ── Open Gallery ──
+const openGallery = async () => {
+  const ok = await requestStoragePermission();
+  if (!ok) { Alert.alert('Permission Denied', 'Storage permission is required.'); return; }
+  launchImageLibrary(GALLERY_OPTIONS, (response) => handleImageSelected(response, 'gallery'));
+};
 
-  // ── Open Camera ──
-  const openCamera = async () => {
-    const ok = await requestCameraPermission();
-    if (!ok) { Alert.alert('Permission Denied', 'Camera permission is required.'); return; }
-    launchCamera(CAMERA_OPTIONS, handleImageSelected);
-  };
+// ── Open Camera ──
+const openCamera = async () => {
+  const ok = await requestCameraPermission();
+  if (!ok) { Alert.alert('Permission Denied', 'Camera permission is required.'); return; }
+  launchCamera(CAMERA_OPTIONS, (response) => handleImageSelected(response, 'camera'));
+};
 
   // ── Upload to Firebase ──
+  // ─── Upload to Firebase ───
   const handleUpload = async () => {
     if (!selectedImage) { Alert.alert('No Image', 'Please select an image first.'); return; }
     if (!refName.trim()) { Alert.alert('Missing Name', 'Please enter a reference name for this image.'); return; }
@@ -171,7 +177,10 @@ const DropImage = ({ navigation }) => {
       await task;
       const downloadURL = await reference.getDownloadURL();
 
-      // Save metadata to Firestore
+      // ✅ FIX: Determine source type
+      const srcType = selectedImage.sourceType || 'gallery'; // 'camera' or 'gallery'
+
+      // Save metadata to Firestore - NOW INCLUDES srcType
       await firestore().collection('gallery').add({
         name: refName.trim(),
         url: downloadURL,
@@ -180,6 +189,7 @@ const DropImage = ({ navigation }) => {
         width: selectedImage.width,
         height: selectedImage.height,
         fileSize: selectedImage.fileSize,
+        srcType: srcType,  // ✅ ADD THIS LINE - source type field
         createdAt: firestore.FieldValue.serverTimestamp(),
       });
 

@@ -186,7 +186,7 @@ const TabItem = ({ icon, label, active }) => (
 // ─────────────────────────────────────────
 
 const FinalizeScreen = ({ navigation, route }) => {
-  const { image } = route?.params ?? {};
+  const { image, srcType = 'camera' } = route?.params ?? {};
 
   const [refName, setRefName] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -242,18 +242,21 @@ const FinalizeScreen = ({ navigation, route }) => {
         setProgress(pct);
       });
 
-      // 2. Save metadata to Firestore
-      await firestore().collection('gallery').add({
+      // 2. Save metadata to Firestore with srcType field
+      const docData = {
         name: refName.trim(),
         image: imageUrl,
         createdAt: firestore.FieldValue.serverTimestamp(),
-      });
+        srcType: srcType, // This will be 'camera' or 'gallery'
+      };
+      
+      await firestore().collection('gallery').add(docData);
 
-      console.log('[Submit] ✅ Saved to Firestore');
+      console.log('[Submit] ✅ Saved to Firestore with srcType:', srcType);
 
       Alert.alert(
         'Success 🎉',
-        'Your image has been saved to the gallery.',
+        `Your ${srcType === 'camera' ? 'captured' : 'selected'} image has been saved to the gallery.`,
         [{ text: 'Great!', onPress: () => navigation?.goBack() }],
       );
     } catch (error) {
@@ -276,7 +279,7 @@ const FinalizeScreen = ({ navigation, route }) => {
       setUploading(false);
       setProgress(0);
     }
-  }, [image, refName, navigation]);
+  }, [image, refName, srcType, navigation]);
 
   // ── Discard ──
   const handleDiscard = useCallback(() => {
@@ -312,6 +315,12 @@ const FinalizeScreen = ({ navigation, route }) => {
           <Text style={styles.heroSubtext}>
             Add a reference name to organize your collection.
           </Text>
+          {/* Source Type Indicator */}
+          <View style={styles.srcTypeBadge}>
+            <Text style={styles.srcTypeText}>
+              {srcType === 'camera' ? '📸 Camera Image' : '🖼️ Gallery Image'}
+            </Text>
+          </View>
         </View>
 
         {/* Viewfinder */}
@@ -435,6 +444,19 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#6B7280',
     lineHeight: 22,
+  },
+  srcTypeBadge: {
+    marginTop: 12,
+    alignSelf: 'flex-start',
+    backgroundColor: '#E8F0FE',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 20,
+  },
+  srcTypeText: {
+    fontSize: 12,
+    color: '#2C7A88',
+    fontWeight: '600',
   },
 
   // Camera Viewfinder
